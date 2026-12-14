@@ -1,0 +1,762 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#101522">
+<title>SECRONTA PRO Camera Tracker</title>
+
+<style>
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  padding: 18px;
+  background: #101522;
+  color: white;
+  font-family: Arial, sans-serif;
+}
+
+main {
+  max-width: 650px;
+  margin: auto;
+}
+
+h1 {
+  text-align: center;
+  color: #7ee7c4;
+}
+
+.panel {
+  background: #1a2334;
+  padding: 16px;
+  margin: 15px 0;
+  border-radius: 15px;
+}
+
+button {
+  width: 100%;
+  padding: 13px;
+  margin: 5px 0;
+  border: none;
+  border-radius: 10px;
+  background: #7ee7c4;
+  color: #101522;
+  font-weight: bold;
+  font-size: 15px;
+}
+
+button:disabled {
+  opacity: 0.45;
+}
+
+video {
+  width: 100%;
+  border-radius: 12px;
+  background: black;
+  transform: scaleX(-1);
+}
+
+.status {
+  color: #7ee7c4;
+  margin: 10px 0;
+  overflow-wrap: anywhere;
+}
+
+.stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.stat {
+  background: #101522;
+  padding: 12px;
+  border-radius: 10px;
+}
+
+.stat small {
+  color: #aab6c9;
+}
+
+.stat strong {
+  display: block;
+  font-size: 23px;
+  margin-top: 5px;
+}
+
+code {
+  color: #7ee7c4;
+  overflow-wrap: anywhere;
+}
+
+label {
+  display: block;
+  margin: 12px 0;
+}
+
+.note {
+  color: #aab6c9;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+#log {
+  white-space: pre-wrap;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+</style>
+</head>
+
+<body>
+<main>
+
+<h1>SECRONTA PRO</h1>
+<p style="text-align:center">
+  AI Camera Tracking System
+</p>
+
+<div class="panel">
+
+  <button id="connectBtn">
+    CONNECT SECRONTA
+  </button>
+
+  <button id="cameraBtn" disabled>
+    START CAMERA
+  </button>
+
+  <button id="stopBtn" disabled>
+    STOP CAMERA
+  </button>
+
+  <button id="disconnectBtn" disabled>
+    DISCONNECT BLUETOOTH
+  </button>
+
+  <p class="status" id="bleStatus">
+    Bluetooth: Disconnected
+  </p>
+
+  <p class="status" id="camStatus">
+    Camera: Stopped
+  </p>
+
+</div>
+
+<div class="panel">
+
+  <h3>Camera Preview</h3>
+
+  <video id="video" autoplay playsinline muted></video>
+
+  <p class="note">
+    Keep your face visible in the camera.
+    SECRONTA will follow your face movements.
+  </p>
+
+</div>
+
+<div class="panel">
+
+  <h3>Live Tracking Data</h3>
+
+  <div class="stats">
+
+    <div class="stat">
+      <small>Face Count</small>
+      <strong id="faces">0</strong>
+    </div>
+
+    <div class="stat">
+      <small>X Position</small>
+      <strong id="xVal">0</strong>
+    </div>
+
+    <div class="stat">
+      <small>Y Position</small>
+      <strong id="yVal">0</strong>
+    </div>
+
+    <div class="stat">
+      <small>Distance Estimate</small>
+      <strong id="distVal">0%</strong>
+    </div>
+
+  </div>
+
+  <p>
+    Packet:
+    <code id="packet">0,0,0,0,0</code>
+  </p>
+
+  <label>
+    <input type="checkbox" id="invertX" checked>
+    Invert horizontal tracking
+  </label>
+
+  <label>
+    <input type="checkbox" id="invertY">
+    Invert vertical tracking
+  </label>
+
+  <p class="note">
+    Eye contact is currently sent as 0.
+    Face detection does not measure eye gaze.
+  </p>
+
+</div>
+
+<div class="panel">
+
+  <h3>BLE Configuration</h3>
+
+  <p class="note">
+    Device Name:<br>
+    <code>SECRONTA PRO</code>
+  </p>
+
+  <p class="note">
+    Service UUID:<br>
+    <code>7a1c0001-9b4d-4f32-a811-123456789001</code>
+  </p>
+
+  <p class="note">
+    Characteristic UUID:<br>
+    <code>7a1c0002-9b4d-4f32-a811-123456789001</code>
+  </p>
+
+</div>
+
+<div class="panel">
+  <h3>System Log</h3>
+  <div id="log">System ready.</div>
+</div>
+
+</main>
+
+<script type="module">
+
+import {
+  FilesetResolver,
+  FaceDetector
+} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/vision_bundle.mjs";
+
+const SERVICE_UUID =
+"7a1c0001-9b4d-4f32-a811-123456789001";
+
+const CHARACTERISTIC_UUID =
+"7a1c0002-9b4d-4f32-a811-123456789001";
+
+const DEVICE_NAME = "SECRONTA PRO";
+
+const $ = id => document.getElementById(id);
+
+const video = $("video");
+
+let device = null;
+let server = null;
+let characteristic = null;
+
+let stream = null;
+let detector = null;
+
+let running = false;
+let animationId = 0;
+
+let lastVideoTime = -1;
+let lastSendTime = 0;
+let writing = false;
+
+let latestPacket = "0,0,0,0,0";
+let wakeLock = null;
+
+function log(message) {
+  $("log").textContent =
+    new Date().toLocaleTimeString() +
+    " - " + message + "\n" +
+    $("log").textContent;
+}
+
+function clamp(value, min, max) {
+  return Math.max(min, Math.min(max, value));
+}
+
+function updateStatus(id, message) {
+  $(id).textContent = message;
+}
+
+// ===============================
+// BLUETOOTH CONNECTION
+// ===============================
+
+async function connectBLE() {
+
+  if (!navigator.bluetooth) {
+    throw new Error(
+      "Web Bluetooth unavailable. Use Chrome on Android over HTTPS."
+    );
+  }
+
+  updateStatus("bleStatus", "Bluetooth: Selecting device...");
+
+  device = await navigator.bluetooth.requestDevice({
+    filters: [
+      { name: DEVICE_NAME }
+    ],
+    optionalServices: [SERVICE_UUID]
+  });
+
+  device.addEventListener(
+    "gattserverdisconnected",
+    disconnected
+  );
+
+  server = await device.gatt.connect();
+
+  const service =
+    await server.getPrimaryService(SERVICE_UUID);
+
+  characteristic =
+    await service.getCharacteristic(CHARACTERISTIC_UUID);
+
+  if (
+    !characteristic.properties.write &&
+    !characteristic.properties.writeWithoutResponse
+  ) {
+    throw new Error("BLE characteristic does not support writing.");
+  }
+
+  updateStatus(
+    "bleStatus",
+    "Bluetooth: Connected to " + (device.name || DEVICE_NAME)
+  );
+
+  $("connectBtn").disabled = true;
+  $("cameraBtn").disabled = false;
+  $("disconnectBtn").disabled = false;
+
+  log("ESP32 connected successfully.");
+}
+
+function disconnected() {
+
+  characteristic = null;
+  server = null;
+  device = null;
+
+  $("connectBtn").disabled = false;
+  $("cameraBtn").disabled = true;
+  $("disconnectBtn").disabled = true;
+
+  updateStatus("bleStatus", "Bluetooth: Disconnected");
+
+  log("Bluetooth disconnected.");
+}
+
+async function disconnectBLE() {
+
+  if (device && device.gatt.connected) {
+    device.gatt.disconnect();
+  } else {
+    disconnected();
+  }
+}
+
+// ===============================
+// FACE DETECTOR
+// ===============================
+
+async function loadDetector() {
+
+  if (detector) return;
+
+  updateStatus(
+    "camStatus",
+    "Camera: Loading AI face detector..."
+  );
+
+  const vision =
+    await FilesetResolver.forVisionTasks(
+      "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm"
+    );
+
+  detector =
+    await FaceDetector.createFromOptions(
+      vision,
+      {
+        baseOptions: {
+          modelAssetPath:
+            "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite",
+          delegate: "GPU"
+        },
+
+        runningMode: "VIDEO",
+        minDetectionConfidence: 0.55,
+        minSuppressionThreshold: 0.3
+      }
+    );
+
+  log("AI face detector loaded.");
+}
+
+// ===============================
+// CAMERA
+// ===============================
+
+async function startCamera() {
+
+  await loadDetector();
+
+  stream =
+    await navigator.mediaDevices.getUserMedia({
+      audio: false,
+
+      video: {
+        facingMode: "user",
+        width: { ideal: 640 },
+        height: { ideal: 480 },
+        frameRate: { ideal: 20, max: 24 }
+      }
+    });
+
+  video.srcObject = stream;
+
+  await video.play();
+
+  running = true;
+  lastVideoTime = -1;
+
+  $("cameraBtn").disabled = true;
+  $("stopBtn").disabled = false;
+
+  updateStatus("camStatus", "Camera: Running");
+
+  try {
+    if ("wakeLock" in navigator) {
+      wakeLock =
+        await navigator.wakeLock.request("screen");
+    }
+  } catch (e) {}
+
+  log("Camera started.");
+
+  renderLoop();
+}
+
+function stopCamera() {
+
+  running = false;
+
+  if (animationId) {
+    cancelAnimationFrame(animationId);
+  }
+
+  if (stream) {
+    stream.getTracks().forEach(track => track.stop());
+  }
+
+  stream = null;
+  video.srcObject = null;
+
+  if (wakeLock) {
+    wakeLock.release().catch(() => {});
+    wakeLock = null;
+  }
+
+  $("cameraBtn").disabled = !characteristic;
+  $("stopBtn").disabled = true;
+
+  updateStatus("camStatus", "Camera: Stopped");
+
+  updateTracking(0, 0, 0, 0);
+
+  log("Camera stopped.");
+}
+
+// ===============================
+// TRACKING DATA
+// ===============================
+
+function updateTracking(x, y, faces, distance) {
+
+  x = Math.round(clamp(x, -100, 100));
+  y = Math.round(clamp(y, -100, 100));
+
+  faces = Math.round(clamp(faces, 0, 10));
+  distance = Math.round(clamp(distance, 0, 100));
+
+  const eyeContact = 0;
+
+  latestPacket =
+    `${x},${y},${faces},${eyeContact},${distance}`;
+
+  $("faces").textContent = faces;
+  $("xVal").textContent = x;
+  $("yVal").textContent = y;
+  $("distVal").textContent = distance + "%";
+
+  $("packet").textContent = latestPacket;
+}
+
+// ===============================
+// FACE TRACKING
+// ===============================
+
+function processFrame() {
+
+  if (!running || video.readyState < 2) return;
+
+  if (video.currentTime !== lastVideoTime) {
+
+    lastVideoTime = video.currentTime;
+
+    try {
+
+      const result =
+        detector.detectForVideo(
+          video,
+          performance.now()
+        );
+
+      const detections =
+        result.detections || [];
+
+      if (detections.length === 0) {
+
+        updateTracking(0, 0, 0, 0);
+
+      } else {
+
+        // Select the largest detected face.
+
+        const face = detections.reduce(
+          (best, item) => {
+            if (!best) return item;
+
+            const area =
+              item.boundingBox.width *
+              item.boundingBox.height;
+
+            const bestArea =
+              best.boundingBox.width *
+              best.boundingBox.height;
+
+            return area > bestArea ? item : best;
+          },
+          null
+        );
+
+        const box = face.boundingBox;
+
+        const centerX =
+          (box.originX + box.width / 2) /
+          video.videoWidth;
+
+        const centerY =
+          (box.originY + box.height / 2) /
+          video.videoHeight;
+
+        let x = (centerX - 0.5) * 200;
+        let y = (centerY - 0.5) * 200;
+
+        if ($("invertX").checked) {
+          x *= -1;
+        }
+
+        if ($("invertY").checked) {
+          y *= -1;
+        }
+
+        // Estimated proximity based on face size.
+
+        const faceHeight =
+          box.height / video.videoHeight;
+
+        const distance =
+          clamp(
+            ((faceHeight - 0.08) / 0.42) * 100,
+            0,
+            100
+          );
+
+        updateTracking(
+          x,
+          y,
+          detections.length,
+          distance
+        );
+      }
+
+    } catch (error) {
+      log("Detection error: " + error.message);
+    }
+  }
+
+  animationId =
+    requestAnimationFrame(processFrame);
+}
+
+// ===============================
+// SEND BLE PACKETS
+// ===============================
+
+async function sendPacket() {
+
+  if (
+    !characteristic ||
+    !running ||
+    writing
+  ) return;
+
+  const now = performance.now();
+
+  // Approximately 8 packets per second.
+
+  if (now - lastSendTime < 120) return;
+
+  lastSendTime = now;
+  writing = true;
+
+  try {
+
+    const bytes =
+      new TextEncoder().encode(latestPacket);
+
+    if (
+      characteristic.properties.writeWithoutResponse &&
+      characteristic.writeValueWithoutResponse
+    ) {
+
+      await characteristic.writeValueWithoutResponse(bytes);
+
+    } else {
+
+      await characteristic.writeValueWithResponse(bytes);
+
+    }
+
+  } catch (error) {
+
+    log("BLE send error: " + error.message);
+
+    if (!device?.gatt?.connected) {
+      disconnected();
+    }
+
+  } finally {
+
+    writing = false;
+
+  }
+}
+
+// ===============================
+// MAIN LOOP
+// ===============================
+
+function renderLoop() {
+
+  if (!running) return;
+
+  processFrame();
+  sendPacket();
+
+  animationId =
+    requestAnimationFrame(renderLoop);
+}
+
+// ===============================
+// BUTTON EVENTS
+// ===============================
+
+$("connectBtn").addEventListener(
+  "click",
+  async () => {
+
+    $("connectBtn").disabled = true;
+
+    try {
+      await connectBLE();
+
+    } catch (error) {
+
+      $("connectBtn").disabled = false;
+
+      updateStatus(
+        "bleStatus",
+        "Bluetooth: Connection failed"
+      );
+
+      log(error.message);
+      alert(error.message);
+    }
+  }
+);
+
+$("cameraBtn").addEventListener(
+  "click",
+  async () => {
+
+    $("cameraBtn").disabled = true;
+
+    try {
+      await startCamera();
+
+    } catch (error) {
+
+      $("cameraBtn").disabled = false;
+
+      updateStatus(
+        "camStatus",
+        "Camera: Failed to start"
+      );
+
+      log(error.message);
+      alert(error.message);
+    }
+  }
+);
+
+$("stopBtn").addEventListener(
+  "click",
+  stopCamera
+);
+
+$("disconnectBtn").addEventListener(
+  "click",
+  disconnectBLE
+);
+
+window.addEventListener(
+  "pagehide",
+  stopCamera
+);
+
+document.addEventListener(
+  "visibilitychange",
+  async () => {
+
+    if (
+      document.visibilityState === "visible" &&
+      running &&
+      "wakeLock" in navigator &&
+      !wakeLock
+    ) {
+
+      try {
+        wakeLock =
+          await navigator.wakeLock.request("screen");
+      } catch (e) {}
+
+    }
+
+  }
+);
+
+</script>
+</body>
+</html>
